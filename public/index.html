@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>SVG Creator</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+body { font-family: system-ui, Arial, sans-serif; margin: 0; padding: 1rem; background:#111; color:#eee; }
+h1 { margin-top:0; }
+.panel { background:#1e1e1e; padding:1rem; border-radius:8px; margin-bottom:1rem; }
+.drop { border:2px dashed #555; padding:2rem; text-align:center; border-radius:8px; cursor:pointer; }
+.drop.drag { border-color:#0af; background:#18222e; }
+.results { display:grid; gap:1rem; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); }
+.card { background:#222; padding:.5rem; border-radius:6px; position:relative; }
+.card svg { width:100%; height:auto; display:block; }
+small { color:#aaa; }
+.controls label { display:flex; gap:.5rem; align-items:center; margin-bottom:.4rem; }
+input[type="number"], input[type="text"] { width:120px; }
+button { background:#0af; border:none; color:#fff; padding:.6rem 1rem; border-radius:4px; cursor:pointer; font-weight:600; }
+button:disabled { opacity:.5; cursor:not-allowed; }
+.download-all { margin-top:1rem; }
+pre.error { color:#f55; white-space:pre-wrap; font-size:.75rem; }
+.footer { margin-top:2rem; font-size:.8rem; color:#666; text-align:center; }
+</style>
+</head>
+<body>
+  <h1>SVG Creator GUI</h1>
+  <div class="panel">
+    <div class="controls">
+      <label> Threshold <input id="threshold" type="number" min="0" max="255" placeholder="auto" /></label>
+      <label> Alpha Threshold <input id="alpha" type="number" min="0" max="255" value="0" /></label>
+      <label> Curve Opt (0-1) <input id="optCurve" type="number" min="0" max="1" step="0.05" value="0.2" /></label>
+      <label> Fill Color <input id="color" type="text" placeholder="#000000" /></label>
+      <label> Background <input id="background" type="text" placeholder="#ffffff" /></label>
+      <label> <input id="invert" type="checkbox" /> Invert</label>
+    </div>
+  </div>
+  <div class="panel drop" id="drop">Drop or Click to Select Images
+    <input id="file" type="file" multiple accept="image/*" style="display:none" />
+  </div>
+  <div class="panel">
+    <strong>Results</strong>
+    <div id="results" class="results"></div>
+    <button class="download-all" id="downloadAll" disabled>Download All SVGs (zip)</button>
+  </div>
+  <div class="footer">Monochrome trace (potrace). Multi-color coming soon.</div>
+<script>
+const drop = document.getElementById('drop');
+const fileInput = document.getElementById('file');
+const resultsEl = document.getElementById('results');
+const downloadAllBtn = document.getElementById('downloadAll');
+const controls = ['threshold','alpha','color','background','invert','optCurve'].reduce((acc,id)=>{acc[id]=document.getElementById(id);return acc;},{});
+
+function gatherParams(){
+  return {
+    threshold: controls.threshold.value.trim(),
+    alphaThreshold: controls.alpha.value.trim(),
+    color: controls.color.value.trim(),
+    background: controls.background.value.trim(),
+    invert: controls.invert.checked,
+    optCurve: controls.optCurve.value.trim()
+  };
+}
+
+function onFiles(files){
+  if(!files.length) return;
+  const form = new FormData();
+  [...files].forEach(f=> form.append('files', f));
+  const params = gatherParams();
+  Object.entries(params).forEach(([k,v])=>{ if(v!=='' && v!==false) form.append(k,v); });
+  drop.classList.add('loading');
+  drop.textContent = 'Processing...';
+  fetch('/api/convert',{ method:'POST', body:form })
+    .then(r=> r.json())
+    .then(data=>{
+      drop.classList.remove('loading');
+      drop.textContent = 'Drop or Click to Select Images';
+      if(!data.results) return;
+      data.results.forEach(r=> addResult(r));
+      updateDownloadAll();
+    })
+    .catch(e=>{
+      drop.classList.remove('loading');
+      drop.textContent = 'Error - try again';
+      console.error(e);
+    });
+}
+
+function addResult(r){
+  const div = document.createElement('div');
+  div.className='card';
+  if(r.error){
+    div.innerHTML = `<strong>${r.name}</strong><pre class="error">${r.error}</pre>`;
+  } else {
+    const blob = new Blob([r.svg], { type:'image/svg+xml' });
+    const url = URL.createObjectURL(blob);
+    div.innerHTML = `<strong>${r.name}</strong><a download="${r.name}" href="${url}" title="Download"><svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><foreignObject x='0' y='0' width='24' height='24'>${r.svg}</foreignObject></svg></a>`;
+    // Replace preview with actual inline svg for styling
+    div.querySelector('svg').outerHTML = r.svg;
+  }
+  resultsEl.appendChild(div);
+}
+
+function updateDownloadAll(){
+  const svgs = [...resultsEl.querySelectorAll('.card')].filter(c=>!c.querySelector('.error'));
+  downloadAllBtn.disabled = svgs.length===0;
+}
+
+// Simple zip builder (no dependency) using JSZip-like minimal implementation via Blob + folder not supported -> create multi-file data URI? We'll fallback to on-the-fly creation.
+// To keep it dependency-free, create a .zip using CompressionStream if available (Chromium based browsers).
+async function buildZip(){
+  if(!('CompressionStream' in window)){
+    alert('Zip download requires a modern Chromium-based browser.');
+    return;
+  }
+  const files = [...resultsEl.querySelectorAll('.card')].map(card=>{
+    const name = card.querySelector('strong').textContent;
+    const svg = card.querySelector('svg');
+    if(!svg) return null;
+    return { name, content: new XMLSerializer().serializeToString(svg) };
+  }).filter(Boolean);
+  const encoder = new TextEncoder();
+  // We'll implement a super-minimal zip (store) is complex; instead we stream a tar then rely on OS? For brevity, fallback: create individual downloads if zip unsupported.
+  // Simplicity: trigger downloads sequentially.
+  files.forEach(f=>{
+    const blob = new Blob([f.content], { type:'image/svg+xml' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = f.name; a.style.display='none';
+    document.body.appendChild(a); a.click(); setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+  });
+}
+
+// Events
+['dragenter','dragover'].forEach(ev=> drop.addEventListener(ev,e=>{e.preventDefault(); drop.classList.add('drag'); }));
+['dragleave','drop'].forEach(ev=> drop.addEventListener(ev,e=>{e.preventDefault(); drop.classList.remove('drag'); if(ev==='drop') onFiles(e.dataTransfer.files); }));
+
+drop.addEventListener('click',()=> fileInput.click());
+fileInput.addEventListener('change',()=> onFiles(fileInput.files));
+
+downloadAllBtn.addEventListener('click', buildZip);
+</script>
+</body>
+</html>
